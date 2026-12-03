@@ -24,11 +24,11 @@ git push -u origin main
 
 ### 4. Configure Build and Start Commands
 `railway.json` is included in the repository and preconfigures:
-- **Build Command:** `npm run build:all` (Railway automatically installs dependencies with `npm ci` first; `buildCommand` builds upstream `dist/` provider bundles and compiles the REST API into `dist-server/`)
+- **Build Command:** `npm run build:all` (Railway automatically installs dependencies with `npm ci` first; required build packages such as `esbuild`, `terser`, `typescript`, and `@types/*` live in `dependencies` so `npm run build:all` succeeds even when `NODE_ENV=production` omits `devDependencies`)
 - **Start Command:** `npm run start:prod` (`node dist-server/server.js`, with zero dev watchers or nodemon)
 - **Healthcheck Path:** `/health`
 
-If configuring manually in Railway Service Settings, set those exact commands and ensure Node.js 20+ is used.
+If configuring manually in Railway Service Settings, set those exact commands and ensure Node.js 20+ is used. If you want optional `devDependencies` (such as `playwright-core` or `nodemon`) installed on Railway as well, you may optionally set `NPM_CONFIG_INCLUDE=dev`, though it is not required for production builds or startup.
 
 ### 5. Add Environment Variables
 In your Railway service **Variables** tab, configure:
