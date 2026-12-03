@@ -7,6 +7,7 @@ import {
   UpstreamProviderError,
 } from "./errors";
 import { createRequestProviderContext, providerFetchStorage } from "./provider-context";
+import { NetMirrorSessionCoordinator, isNetMirrorProvider } from "./netmirror-session";
 import { LoadedProvider } from "./provider-loader";
 import { ProviderRegistry } from "./provider-registry";
 import {
@@ -85,9 +86,18 @@ export interface ProviderExecutorOptions {
 
 export class ProviderExecutor {
   private readonly semaphore: Semaphore;
+  readonly netMirrorCoordinator: NetMirrorSessionCoordinator;
 
   constructor(private readonly options: ProviderExecutorOptions) {
     this.semaphore = new Semaphore(options.concurrencyLimit);
+    this.netMirrorCoordinator = new NetMirrorSessionCoordinator({
+      kvStore: options.kvStore,
+      urlsJsonPath: options.urlsJsonPath || "urls.json",
+      checkDns: options.checkDns,
+      dnsLookup: options.dnsLookup,
+      axiosTransport: options.axiosTransport,
+      logger: options.logger,
+    });
   }
 
   get inFlightCount(): number {
@@ -104,19 +114,23 @@ export class ProviderExecutor {
     }
 
     const start = Date.now();
+    const effectiveTimeoutMs = this.netMirrorCoordinator.effectiveTimeoutMs(
+      provider.id,
+      this.options.timeoutMs,
+    );
     const controller = new AbortController();
     let timedOut = false;
 
     const timer = setTimeout(() => {
       timedOut = true;
-      controller.abort(new ProviderTimeoutError(provider.id, operation, this.options.timeoutMs));
-    }, this.options.timeoutMs);
+      controller.abort(new ProviderTimeoutError(provider.id, operation, effectiveTimeoutMs));
+    }, effectiveTimeoutMs);
 
-    const scopedKv = this.options.kvStore.scope(provider.id);
+    const scopedKv = this.netMirrorCoordinator.scopedKvForProvider(provider.id);
     const ctx = createRequestProviderContext({
       providerId: provider.id,
       kvStore: scopedKv,
-      timeoutMs: this.options.timeoutMs,
+      timeoutMs: effectiveTimeoutMs,
       signal: controller.signal,
       urlsJsonPath: this.options.urlsJsonPath,
       checkDns: this.options.checkDns,
@@ -136,7 +150,7 @@ export class ProviderExecutor {
           () => {
             reject(
               timedOut
-                ? new ProviderTimeoutError(provider.id, operation, this.options.timeoutMs)
+                ? new ProviderTimeoutError(provider.id, operation, effectiveTimeoutMs)
                 : new Error("Request aborted"),
             );
           },
@@ -145,7 +159,15 @@ export class ProviderExecutor {
       });
 
       const result = await providerFetchStorage.run(fetchTrace, () =>
-        Promise.race([fn(ctx, controller.signal), timeoutPromise]),
+        Promise.race([
+          (async () => {
+            if (isNetMirrorProvider(provider.id) && operation !== "catalog" && operation !== "genres") {
+              await this.netMirrorCoordinator.ensureSession(provider.id, controller.signal);
+            }
+            return fn(ctx, controller.signal);
+          })(),
+          timeoutPromise,
+        ]),
       );
       const latencyMs = Date.now() - start;
 
@@ -164,6 +186,7 @@ export class ProviderExecutor {
         error,
         timedOut,
         Boolean(fetchTrace.sawChallenge),
+        effectiveTimeoutMs,
       );
 
       this.options.registry.recordExecution(provider.id, {
@@ -198,12 +221,13 @@ export class ProviderExecutor {
     error: unknown,
     timedOut: boolean,
     sawChallenge = false,
+    effectiveTimeoutMs = this.options.timeoutMs,
   ): AppError {
     if (error instanceof AppError) {
       return error;
     }
     if (timedOut || (error as any)?.name === "AbortError" || (error as any)?.code === "ECONNABORTED") {
-      return new ProviderTimeoutError(provider.id, operation, this.options.timeoutMs);
+      return new ProviderTimeoutError(provider.id, operation, effectiveTimeoutMs);
     }
     if (error instanceof ForbiddenHostError) {
       return error;

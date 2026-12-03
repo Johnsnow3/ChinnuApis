@@ -16,7 +16,7 @@ function resolveVersion(rootDir: string): string {
 function startServer() {
   const rootDir = process.cwd();
   const version = resolveVersion(rootDir);
-  const { app, config, logger, kvStore, registry } = createApp({
+  const { app, config, logger, kvStore, registry, executor } = createApp({
     rootDir,
     version,
   });
@@ -37,9 +37,13 @@ function startServer() {
       docsUrl: "/docs",
       healthUrl: "/health",
     });
+
+    if (process.env.NETMIRROR_WARMUP !== "false") {
+      executor.netMirrorCoordinator.warmUp();
+    }
   });
 
-  server.requestTimeout = config.requestTimeoutMs + 5000;
+  server.requestTimeout = Math.max(config.requestTimeoutMs + 5000, 70000);
   server.headersTimeout = 15000;
   server.keepAliveTimeout = 5000;
 
@@ -50,6 +54,7 @@ function startServer() {
     logger.info("Received shutdown signal; closing ChinnuApis gracefully", {
       signal,
     });
+    executor.netMirrorCoordinator.stop();
 
     const forceTimer = setTimeout(() => {
       logger.warn("Graceful shutdown timed out; forcing exit");

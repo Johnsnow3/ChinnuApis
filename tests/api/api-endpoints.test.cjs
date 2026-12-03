@@ -455,3 +455,73 @@ test("Real built repository loads all 73 manifest providers and serves catalog v
     await srv.close();
   }
 });
+
+test("NetMirror coordinator shares sibling session keys cleanly and provides timeout headroom", async () => {
+  const { MemoryKVStore } = require("../../dist-server/storage/memory-kv-store");
+  const { NetMirrorSessionCoordinator } = require("../../dist-server/core/netmirror-session");
+
+  const kv = new MemoryKVStore();
+  let homeCalls = 0;
+  let verifyCalls = 0;
+  const coord = new NetMirrorSessionCoordinator({
+    kvStore: kv,
+    urlsJsonPath: "urls.json",
+    checkDns: false,
+    axiosTransport: async (cfg) => {
+      if (cfg.url.includes("/mobile/home")) {
+        homeCalls++;
+        return {
+          status: 200,
+          statusText: "OK",
+          headers: { "set-cookie": ["addhash=abc%3A%3Adef%3A%3A1796274221%3A%3Ani"] },
+          data: '<div data-addhash="abc::def::1796274221::ni"></div>',
+          config: cfg,
+          request: {},
+        };
+      }
+      if (cfg.url.includes("userver.")) {
+        return { status: 200, statusText: "OK", headers: {}, data: "", config: cfg, request: {} };
+      }
+      if (cfg.url.includes("/mobile/verify2.php")) {
+        verifyCalls++;
+        return {
+          status: 200,
+          statusText: "OK",
+          headers: {
+            "set-cookie": [
+              "t_hash_t=verifiedhash%3A%3A111%3A%3A1999999999%3A%3Ani%3A%3Am; path=/",
+            ],
+          },
+          data: { c: "y", statusup: "All Done" },
+          config: cfg,
+          request: {},
+        };
+      }
+      return { status: 404, statusText: "Not Found", headers: {}, data: "", config: cfg, request: {} };
+    },
+  });
+
+  assert.equal(coord.effectiveTimeoutMs("netflixMirror", 30000), 55000);
+  assert.equal(coord.effectiveTimeoutMs("primeMirror", 30000), 55000);
+  assert.equal(coord.effectiveTimeoutMs("disneyMirror", 30000), 55000);
+  assert.equal(coord.effectiveTimeoutMs("netflixMirror", 1000), 1000);
+  assert.equal(coord.effectiveTimeoutMs("internetArchive", 30000), 30000);
+
+  // Concurrent ensureSession calls coalesce into one single-flight unlock
+  const [tok1, tok2] = await Promise.all([
+    coord.ensureSession("netflixMirror"),
+    coord.ensureSession("primeMirror"),
+  ]);
+  assert.equal(tok1, "verifiedhash::111::1999999999::ni::m");
+  assert.equal(tok2, tok1);
+  assert.equal(homeCalls, 1);
+  assert.equal(verifyCalls, 1);
+
+  // Sibling mirror disneyMirror sees the shared session token immediately
+  const disneyKv = coord.scopedKvForProvider("disneyMirror");
+  assert.equal(await disneyKv.get("t_hash_t"), tok1);
+
+  // Unrelated providers remain completely isolated
+  assert.equal(await kv.scope("youtube").get("t_hash_t"), undefined);
+  coord.stop();
+});
