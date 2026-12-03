@@ -2,7 +2,7 @@
   "$schema": "https://railway.com/railway.schema.json",
   "build": {
     "builder": "NIXPACKS",
-    "buildCommand": "npm ci && npm run build:all"
+    "buildCommand": "npm run build:all"
   },
   "deploy": {
     "startCommand": "npm run start:prod",

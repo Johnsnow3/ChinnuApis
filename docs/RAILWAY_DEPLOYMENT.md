@@ -24,7 +24,7 @@ git push -u origin main
 
 ### 4. Configure Build and Start Commands
 `railway.json` is included in the repository and preconfigures:
-- **Build Command:** `npm ci && npm run build:all` (builds upstream `dist/` provider bundles and compiles the REST API into `dist-server/`)
+- **Build Command:** `npm run build:all` (Railway automatically installs dependencies with `npm ci` first; `buildCommand` builds upstream `dist/` provider bundles and compiles the REST API into `dist-server/`)
 - **Start Command:** `npm run start:prod` (`node dist-server/server.js`, with zero dev watchers or nodemon)
 - **Healthcheck Path:** `/health`
 
@@ -71,7 +71,7 @@ Do **not** deploy an extra Railway Postgres/Redis database service unless genuin
 
 ### 8. Inspect Build and Deploy Logs
 In Railway **Deployments -> View Logs**, confirm:
-- `npm ci && npm run build:all` builds all 73 providers into `dist/` and compiles `dist-server/`.
+- Railway's install phase installs locked dependencies cleanly, and `npm run build:all` builds all 73 providers into `dist/` and compiles `dist-server/`.
 - Startup log prints JSON `"message":"ChinnuApis started"` listening on `0.0.0.0:<PORT>`.
 - If `KV_BACKEND=memory`, confirm the non-persistent memory warning appears cleanly without errors.
 
