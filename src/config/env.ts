@@ -5,40 +5,59 @@ const booleanStringSchema = z
   .optional()
   .transform((val) => {
     if (typeof val === "boolean") return val;
-    if (!val) return false;
+    if (!val || val.trim() === "") return false;
     return ["1", "true", "yes", "on"].includes(val.trim().toLowerCase());
   });
 
+function intEnv(defaultValue: number, min: number, max: number) {
+  return z.preprocess(
+    (val) => {
+      if (val === undefined || val === null) return defaultValue;
+      if (typeof val === "string" && val.trim() === "") return defaultValue;
+      return val;
+    },
+    z.coerce.number().int().min(min).max(max),
+  );
+}
+
 const envSchema = z.object({
-  NODE_ENV: z.enum(["development", "test", "production"]).default("production"),
-  PORT: z.coerce.number().int().min(1).max(65535).default(3000),
+  NODE_ENV: z
+    .string()
+    .optional()
+    .transform((val): "development" | "test" | "production" => {
+      const normalized = (val ?? "").trim().toLowerCase();
+      if (normalized === "development" || normalized === "dev") return "development";
+      if (normalized === "test") return "test";
+      return "production";
+    }),
+  PORT: intEnv(3000, 1, 65535),
   API_AUTH_ENABLED: booleanStringSchema,
   API_KEY: z.string().optional().default(""),
   CORS_ORIGINS: z.string().optional().default(""),
   KV_BACKEND: z
     .string()
     .optional()
-    .transform((v) => (v || "memory").trim().toLowerCase())
+    .transform((v) => (v ?? "").trim().toLowerCase() || "memory")
     .pipe(z.enum(["memory", "upstash"])),
   UPSTASH_REDIS_REST_URL: z.string().optional().default(""),
   UPSTASH_REDIS_REST_TOKEN: z.string().optional().default(""),
-  REQUEST_TIMEOUT_MS: z.coerce.number().int().min(1000).max(120000).default(30000),
-  PROVIDER_CONCURRENCY_LIMIT: z.coerce.number().int().min(1).max(100).default(10),
-  RATE_LIMIT_WINDOW_MS: z.coerce.number().int().min(1000).max(3600000).default(60000),
-  RATE_LIMIT_MAX_REQUESTS: z.coerce.number().int().min(1).max(10000).default(60),
+  REQUEST_TIMEOUT_MS: intEnv(30000, 1000, 120000),
+  PROVIDER_CONCURRENCY_LIMIT: intEnv(10, 1, 100),
+  RATE_LIMIT_WINDOW_MS: intEnv(60000, 1000, 3600000),
+  RATE_LIMIT_MAX_REQUESTS: intEnv(60, 1, 10000),
   CACHE_ENABLED: z
     .union([z.boolean(), z.string()])
     .optional()
     .transform((val) => {
       if (typeof val === "boolean") return val;
-      if (val === undefined || val === "") return true;
+      if (val === undefined || val.trim() === "") return true;
       return ["1", "true", "yes", "on"].includes(val.trim().toLowerCase());
     }),
-  CACHE_DEFAULT_TTL_SECONDS: z.coerce.number().int().min(1).max(86400).default(300),
+  CACHE_DEFAULT_TTL_SECONDS: intEnv(300, 1, 86400),
   LOG_LEVEL: z
     .string()
     .optional()
-    .transform((v) => (v || "info").trim().toLowerCase())
+    .transform((v) => (v ?? "").trim().toLowerCase() || "info")
     .pipe(z.enum(["debug", "info", "warn", "error"])),
 });
 

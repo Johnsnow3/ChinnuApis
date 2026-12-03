@@ -146,6 +146,25 @@ test("UpstashKVStore works with mocked REST responses and degrades gracefully on
 });
 
 test("createKVStore falls back to memory cleanly and validates Upstash credentials when enabled", () => {
+  const cfgEmptyEnv = loadConfig({
+    NODE_ENV: "",
+    PORT: "",
+    KV_BACKEND: " ",
+    REQUEST_TIMEOUT_MS: "",
+    PROVIDER_CONCURRENCY_LIMIT: "",
+    RATE_LIMIT_WINDOW_MS: "",
+    RATE_LIMIT_MAX_REQUESTS: "",
+    CACHE_ENABLED: "",
+    CACHE_DEFAULT_TTL_SECONDS: "",
+    LOG_LEVEL: " ",
+  });
+  assert.equal(cfgEmptyEnv.nodeEnv, "production");
+  assert.equal(cfgEmptyEnv.port, 3000);
+  assert.equal(cfgEmptyEnv.kvBackend, "memory");
+  assert.equal(cfgEmptyEnv.cacheEnabled, true);
+  assert.equal(loadConfig({ NODE_ENV: "staging" }).nodeEnv, "production");
+  assert.equal(loadConfig({ NODE_ENV: "dev" }).nodeEnv, "development");
+
   const cfgDefault = loadConfig({});
   const mem = createKVStore(cfgDefault);
   assert.equal(mem.backend, "memory");
