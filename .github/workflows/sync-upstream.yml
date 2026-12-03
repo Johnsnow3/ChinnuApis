@@ -1,0 +1,219 @@
+name: Sync Vega Providers Upstream
+
+on:
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Test merge, build, and tests without pushing or creating a PR"
+        required: false
+        type: boolean
+        default: false
+      auto_merge:
+        description: "Attempt to auto-merge the sync PR when all checks pass"
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: upstream-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TARGET_BRANCH: ${{ github.event.repository.default_branch }}
+
+    steps:
+      - name: Checkout ChinnuApis
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Configure Git identity
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Merge upstream into sync branch
+        id: merge
+        continue-on-error: true
+        run: node scripts/sync-upstream.cjs
+
+      - name: Report merge conflict safely
+        if: steps.merge.outputs.status == 'conflict' || steps.merge.outcome == 'failure'
+        run: |
+          UPSTREAM_SHA="${{ steps.merge.outputs.upstream_sha }}"
+          BASE_SHA="${{ steps.merge.outputs.base_sha }}"
+          UPSTREAM_BRANCH="${{ steps.merge.outputs.upstream_branch }}"
+          CONFLICTS="${{ steps.merge.outputs.conflicts }}"
+
+          BODY=$(cat <<EOF
+          Automated upstream sync from \`Zenda-Cross/vega-providers\` encountered a merge conflict or protected-file check failure and was safely aborted without modifying \`${{ env.TARGET_BRANCH }}\`.
+
+          - **Upstream Branch:** \`${UPSTREAM_BRANCH}\`
+          - **Upstream Commit SHA:** \`${UPSTREAM_SHA}\`
+          - **ChinnuApis Base SHA:** \`${BASE_SHA}\`
+          - **Workflow Run:** ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+          ### Conflicting Paths
+          \`\`\`
+          ${CONFLICTS:-See workflow logs}
+          \`\`\`
+
+          ### Recovery
+          See \`docs/UPSTREAM_SYNC.md\` for step-by-step conflict resolution instructions.
+          EOF
+          )
+
+          if [[ "${{ inputs.dry_run }}" != "true" ]]; then
+            gh label create "upstream-sync-failed" --color "D93F0B" --description "Automated upstream sync requires manual conflict resolution" 2>/dev/null || true
+            EXISTING_ISSUE=$(gh issue list --state open --label "upstream-sync-failed" --json number --jq '.[0].number // empty')
+            if [[ -n "$EXISTING_ISSUE" ]]; then
+              gh issue comment "$EXISTING_ISSUE" --body "$BODY"
+            else
+              gh issue create --title "Upstream sync conflict at ${UPSTREAM_SHA:0:7}" --label "upstream-sync-failed" --body "$BODY"
+            fi
+          fi
+
+          echo "::error::Upstream sync aborted due to conflict at ${UPSTREAM_SHA}"
+          exit 1
+
+      - name: Log up-to-date status
+        if: steps.merge.outputs.status == 'up_to_date'
+        run: |
+          echo "ChinnuApis (${{ steps.merge.outputs.base_sha }}) is already synchronized with upstream/${{ steps.merge.outputs.upstream_branch }} (${{ steps.merge.outputs.upstream_sha }})."
+
+      - name: Install dependencies (npm ci)
+        id: deps
+        if: steps.merge.outputs.status == 'merged'
+        continue-on-error: true
+        run: npm ci
+
+      - name: Build original providers
+        id: build_providers
+        if: steps.merge.outputs.status == 'merged' && steps.deps.outcome == 'success'
+        continue-on-error: true
+        run: npm run build
+
+      - name: Build ChinnuApis REST API
+        id: build_server
+        if: steps.merge.outputs.status == 'merged' && steps.build_providers.outcome == 'success'
+        continue-on-error: true
+        run: npm run build:server
+
+      - name: Verify ChinnuApis file ownership
+        id: verify_ownership
+        if: steps.merge.outputs.status == 'merged' && steps.build_server.outcome == 'success'
+        continue-on-error: true
+        run: node scripts/sync-upstream.cjs --verify-ownership
+
+      - name: Run original provider unit tests
+        id: test_unit
+        if: steps.merge.outputs.status == 'merged' && steps.verify_ownership.outcome == 'success'
+        continue-on-error: true
+        run: npm run test:unit
+
+      - name: Run ChinnuApis API and compatibility tests
+        id: test_api
+        if: steps.merge.outputs.status == 'merged' && steps.test_unit.outcome == 'success'
+        continue-on-error: true
+        run: npm run test:api
+
+      - name: Determine verification result
+        id: verify
+        if: steps.merge.outputs.status == 'merged'
+        run: |
+          if [[ "${{ steps.deps.outcome }}" == "success" && \
+                "${{ steps.build_providers.outcome }}" == "success" && \
+                "${{ steps.build_server.outcome }}" == "success" && \
+                "${{ steps.verify_ownership.outcome }}" == "success" && \
+                "${{ steps.test_unit.outcome }}" == "success" && \
+                "${{ steps.test_api.outcome }}" == "success" ]]; then
+            echo "passed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "passed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Push sync branch and manage Pull Request
+        id: pr
+        if: steps.merge.outputs.status == 'merged' && inputs.dry_run != true
+        run: |
+          SYNC_BRANCH="${{ steps.merge.outputs.sync_branch }}"
+          TARGET_BRANCH="${{ steps.merge.outputs.target_branch }}"
+          UPSTREAM_SHA="${{ steps.merge.outputs.upstream_sha }}"
+          BASE_SHA="${{ steps.merge.outputs.base_sha }}"
+          MERGE_SHA="${{ steps.merge.outputs.merge_sha }}"
+          PASSED="${{ steps.verify.outputs.passed }}"
+
+          git push origin "HEAD:refs/heads/$SYNC_BRANCH" --force-with-lease
+
+          PR_TITLE="chore(sync): upstream Zenda-Cross/vega-providers@${UPSTREAM_SHA:0:7}"
+          PR_BODY=$(cat <<EOF
+          Automated upstream synchronization from \`Zenda-Cross/vega-providers\`.
+
+          - **Upstream Branch:** \`${{ steps.merge.outputs.upstream_branch }}\`
+          - **Upstream Commit SHA:** \`${UPSTREAM_SHA}\`
+          - **Upstream Subject:** ${{ steps.merge.outputs.upstream_subject }}
+          - **ChinnuApis Base SHA:** \`${BASE_SHA}\`
+          - **Sync Merge SHA:** \`${MERGE_SHA}\`
+          - **Workflow Run:** ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+          ### Verification Checks
+          | Check | Outcome |
+          |---|---|
+          | \`npm ci\` | ${{ steps.deps.outcome }} |
+          | \`npm run build\` | ${{ steps.build_providers.outcome }} |
+          | \`npm run build:server\` | ${{ steps.build_server.outcome }} |
+          | File Ownership Guard | ${{ steps.verify_ownership.outcome }} |
+          | \`npm run test:unit\` | ${{ steps.test_unit.outcome }} |
+          | \`npm run test:api\` | ${{ steps.test_api.outcome }} |
+          EOF
+          )
+
+          EXISTING_PR=$(gh pr list --head "$SYNC_BRANCH" --base "$TARGET_BRANCH" --state open --json number --jq '.[0].number // empty')
+          if [[ -n "$EXISTING_PR" ]]; then
+            gh pr edit "$EXISTING_PR" --title "$PR_TITLE" --body "$PR_BODY"
+            PR_NUM="$EXISTING_PR"
+          else
+            PR_URL=$(gh pr create --head "$SYNC_BRANCH" --base "$TARGET_BRANCH" --title "$PR_TITLE" --body "$PR_BODY")
+            PR_NUM=$(basename "$PR_URL")
+          fi
+          echo "pr_number=$PR_NUM" >> "$GITHUB_OUTPUT"
+
+          if [[ "$PASSED" != "true" ]]; then
+            gh label create "upstream-sync-check-failed" --color "D93F0B" --description "Upstream sync checks failed; review before merging" 2>/dev/null || true
+            gh pr edit "$PR_NUM" --add-label "upstream-sync-check-failed" || true
+            echo "::error::Verification checks failed for upstream SHA ${UPSTREAM_SHA}. PR #${PR_NUM} left open without merging."
+            exit 1
+          fi
+
+          if [[ "${{ inputs.auto_merge }}" != "false" ]]; then
+            if gh pr merge "$PR_NUM" --auto --merge 2>/dev/null; then
+              echo "Auto-merge enabled on PR #${PR_NUM}."
+            elif gh pr merge "$PR_NUM" --merge 2>/dev/null; then
+              echo "Merged verified sync PR #${PR_NUM} cleanly into ${TARGET_BRANCH}."
+            else
+              echo "::warning::PR #${PR_NUM} passed all checks, but GitHub repository settings/permissions prevented automatic merge. Review Settings -> General -> Pull Requests (Allow auto-merge) and Settings -> Actions -> Workflow permissions."
+            fi
+          fi
+
+      - name: Fail job when dry-run verification failed
+        if: steps.merge.outputs.status == 'merged' && inputs.dry_run == true && steps.verify.outputs.passed != 'true'
+        run: |
+          echo "::error::Dry-run sync verification checks failed for upstream SHA ${{ steps.merge.outputs.upstream_sha }}"
+          exit 1
